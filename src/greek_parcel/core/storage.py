@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -19,7 +20,12 @@ def load_history() -> List[Dict]:
 def save_history(history: List[Dict]):
     """Save tracking history to the local JSON file."""
     try:
-        with open(HISTORY_FILE, "w", encoding="utf-8") as f:
+        # Create new files owner-only on POSIX; also restrict existing files.
+        fd = os.open(HISTORY_FILE, os.O_WRONLY | os.O_CREAT, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            if os.name == "posix":
+                os.fchmod(f.fileno(), 0o600)
+            f.truncate()
             json.dump(history, f, indent=4, ensure_ascii=False)
     except IOError:
         pass

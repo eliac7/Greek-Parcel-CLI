@@ -16,7 +16,7 @@ class SpeedexTracker(CourierTracker):
     def track(self, tracking_number: str) -> Package:
         """Track a Speedex package."""
         package = Package(courier_name="Speedex")
-        url = f"http://www.speedex.gr/speedex/NewTrackAndTrace.aspx?number={tracking_number}"
+        url = f"https://www.speedex.gr/speedex/NewTrackAndTrace.aspx?number={tracking_number}"
 
         try:
             response = requests.get(url, timeout=DEFAULT_TIMEOUT)

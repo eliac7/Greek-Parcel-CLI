@@ -19,6 +19,9 @@ def handle_history_save(
         no_save: Flag to force NOT saving.
         is_json: Flag indicating if output is JSON (suppress prompts).
     """
+    if no_save:
+        return
+
     if is_json:
         # Never ask in JSON mode, only save if explicitly requested
         if save:
@@ -28,9 +31,6 @@ def handle_history_save(
     if is_in_history(tracking_number):
         # Update the courier name in case it was refined, but don't prompt
         add_to_history(tracking_number, courier)
-        return
-
-    if no_save:
         return
 
     should_save = save

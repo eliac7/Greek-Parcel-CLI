@@ -1,5 +1,7 @@
 requests
 beautifulsoup4
+soupsieve>=2.8.4
+soupsieve>=4.0; python_full_version >= "3.11.5"
 typer
 rich
 lxml

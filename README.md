@@ -80,6 +80,13 @@ greek-parcel watch <number> --interval 300
 greek-parcel forget <number>
 ```
 
+Automatic courier detection may send your tracking number to several matching
+couriers, or to all supported couriers if none match. Use `--courier` to query
+only one courier. Saved tracking numbers and aliases are stored as plain text in
+`~/.greek_parcel_history.json`. On POSIX systems the file is restricted to the
+owner when saved; on Windows, access depends on your account's file permissions.
+Use `--no-save` to avoid writing to history.
+
 ### Install from Source
 
 #### Using uv (Recommended)
