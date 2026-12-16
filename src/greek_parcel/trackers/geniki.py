@@ -1,67 +1,56 @@
 """Geniki Taxydromiki courier tracker implementation."""
 
-import logging
-from datetime import datetime
+from typing import Optional
 
 import requests
-from bs4 import BeautifulSoup
 
-from greek_parcel.core.constants import DEFAULT_TIMEOUT
-from greek_parcel.core.models import Location, Package
+from greek_parcel.core.models import Package, parse_datetime
 from greek_parcel.trackers.base import CourierTracker
-
-logger = logging.getLogger(__name__)
 
 
 class GenikiTracker(CourierTracker):
     """Tracker for Geniki Taxydromiki courier service."""
 
-    def track(self, tracking_number: str) -> Package:
-        """Track a Geniki Taxydromiki package."""
-        package = Package(courier_name="Geniki Taxydromiki")
-        url = f"https://www.taxydromiki.com/track/{tracking_number}"
+    name = "geniki"
+    display_name = "Geniki Taxydromiki"
+    patterns = (r"^\d{10}$", r"^[A-Z]{2}\d{8,12}$")
+    not_found_statuses = (404,)
 
-        try:
-            response = requests.get(url, timeout=DEFAULT_TIMEOUT)
-            soup = BeautifulSoup(response.text, "html.parser")
+    def fetch(self, tracking_number: str) -> Optional[requests.Response]:
+        return self._get(
+            self._url(
+                "https://www.taxydromiki.com/track/{tracking}", tracking_number
+            )
+        )
 
-            if soup.find("div", {"class": "empty-text"}):
-                return package
+    def parse(
+        self, tracking_number: str, response: requests.Response
+    ) -> Package:
+        soup = self._html(response)
+        if soup.find("div", {"class": "empty-text"}):
+            return self.not_found_package()
 
-            package.found = True
+        checkpoints = soup.find_all("div", {"class": "tracking-checkpoint"})
+        self._require(bool(checkpoints))
 
-            checkpoints = soup.find_all("div", {"class": "tracking-checkpoint"})
-            for ckpt in checkpoints:
-                status_div = ckpt.find("div", {"class": "checkpoint-status"})
-                location_div = ckpt.find("div", {"class": "checkpoint-location"})
-                date_div = ckpt.find("div", {"class": "checkpoint-date"})
-                time_div = ckpt.find("div", {"class": "checkpoint-time"})
+        package = self._found_package()
+        for ckpt in checkpoints:
+            def text_of(cls: str) -> str:
+                node = ckpt.find("div", {"class": cls})
+                return node.text.strip() if node else ""
 
-                description = status_div.text.strip() if status_div else ""
-                location = location_div.text.strip() if location_div else ""
-
-                date_txt = date_div.text.strip() if date_div else ""
-                time_txt = time_div.text.strip() if time_div else ""
-
-                full_date_str = f"{date_txt} {time_txt}"
-
-                try:
-                    if "," in full_date_str:
-                        date_part = full_date_str.split(", ")[1]
-                    else:
-                        date_part = full_date_str
-
-                    dt = datetime.strptime(date_part, "%d/%m/%Y %H:%M")
-                except ValueError:
-                    dt = datetime.now()
-
-                package.locations.append(
-                    Location(datetime=dt, location=location, description=description)
-                )
-
-            return package
-
-        except Exception as e:
-            logger.error(f"Error tracking Geniki package: {e}")
-            return package
-
+            full_date = (
+                f"{text_of('checkpoint-date')} {text_of('checkpoint-time')}"
+            ).strip()
+            date_part = (
+                full_date.split(",", 1)[-1].strip()
+                if "," in full_date
+                else full_date
+            )
+            self._append(
+                package,
+                parse_datetime(date_part, ("%d/%m/%Y %H:%M",)),
+                text_of("checkpoint-location"),
+                text_of("checkpoint-status"),
+            )
+        return package

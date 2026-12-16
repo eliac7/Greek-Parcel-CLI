@@ -1,15 +1,8 @@
-from plyer import notification
-
-
 def send_notification(title: str, message: str):
-    """
-    Send a desktop notification.
-
-    Args:
-        title: Notification title
-        message: Notification body
-    """
+    """Send a desktop notification, falling back to stdout."""
     try:
+        from plyer import notification
+
         notification.notify(
             title=title,
             message=message,
@@ -17,6 +10,5 @@ def send_notification(title: str, message: str):
             timeout=10,
         )
     except Exception as e:
-        # Fallback to print if notification fails
         print(f"\n[!] Notification failed: {e}")
         print(f"[*] {title}: {message}")

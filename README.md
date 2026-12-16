@@ -11,7 +11,7 @@ A command-line interface (CLI) tool for tracking parcels from various Greek cour
 - **Rich Output**: Beautiful terminal output with tables and status indicators.
 - **JSON Output**: Optional JSON output for programmatic integration (e.g., widgets, scripts).
 - **Easy to Use**: Simple CLI commands for quick tracking.
-- **Improved Reliability**: Uses random User-Agents to mimic real browser traffic and avoid blocking.
+- **Consistent Reliability**: Uses a configurable browser User-Agent (`GREEK_PARCEL_USER_AGENT`) and reports real network errors separately from "not found".
 
 ## Supported Couriers
 
@@ -78,7 +78,13 @@ greek-parcel watch <number> --interval 300
 
 # Remove a parcel from history
 greek-parcel forget <number>
+
+# Show version / enable verbose logging
+greek-parcel --version
+greek-parcel --verbose track <number>
 ```
+
+`--interval` for `watch` must be at least 30 seconds.
 
 Automatic courier detection may send your tracking number to several matching
 couriers, or to all supported couriers if none match. Use `--courier` to query
@@ -154,6 +160,40 @@ This project uses modern Python tooling.
     python -m greek_parcel list
     python -m greek_parcel track <number>
     ```
+
+## Adding a New Courier
+
+Couriers are self-contained classes that inherit from `CourierTracker`
+(`src/greek_parcel/trackers/base.py`). The base class owns the shared lifecycle
+(fetch → parse → normalize → sort) plus HTTP helpers, status policy, response
+decoding, location bookkeeping and error types. HTTP concerns (timeouts,
+User-Agent, retries/backoff, per-courier throttling) live in
+`trackers/http.py` (`HttpClient`), while CLI-independent orchestration lives in
+`services/` (`tracking.py`, `history.py`, `watcher.py`).
+
+To add a courier:
+
+1. Create `src/greek_parcel/trackers/<courier>.py` with a subclass declaring
+   `name`, `display_name`, `patterns` (and `not_found_statuses` if different,
+   or `generic = True` when the pattern is broad and should only be used when
+   no specific courier matches) and implementing two methods:
+   - `fetch(tracking_number)` — perform the request via `self._get` /
+     `self._post` and return the response (or `None` for a definitive HTTP
+     not-found).
+   - `parse(tracking_number, response)` — pure parsing with no I/O, returning
+     `Package(found=False)` only for a definitive "not found" and raising
+     `CourierResponseError` (via `self._require`) for unexpected markup/schema.
+   Use `self._append`, `self._json`, `self._html` and
+   `self._mark_delivered_if_latest`.
+2. Import it and add it to `_TRACKER_CLASSES` in `trackers/registry.py`.
+   Registry keys, `list`, detection patterns and the CLI all derive from the
+   class, so no other file needs updating. If the courier has a text-based
+   delivered marker, add it to `DELIVERY_INDICATORS` in `core/constants.py`.
+
+Runtime settings can be overridden with environment variables:
+`GREEK_PARCEL_TIMEOUT`, `GREEK_PARCEL_RETRIES`, `GREEK_PARCEL_BACKOFF`,
+`GREEK_PARCEL_MIN_INTERVAL`, `GREEK_PARCEL_USER_AGENT` and
+`GREEK_PARCEL_HISTORY_FILE`.
 
 ## Contributing
 

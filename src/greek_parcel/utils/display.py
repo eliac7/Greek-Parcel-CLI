@@ -1,6 +1,7 @@
 import json
 
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 
 from greek_parcel.core.constants import (
@@ -13,7 +14,7 @@ from greek_parcel.core.models import Package
 console = Console()
 
 
-def display_package(package: Package) -> None:
+def display_package(package: Package, console: Console = console) -> None:
     """
     Display package tracking information in a formatted table.
 
@@ -22,12 +23,12 @@ def display_package(package: Package) -> None:
     """
     if not package.found:
         console.print(
-            STATUS_PACKAGE_NOT_FOUND.format(courier_name=package.courier_name),
+            escape(STATUS_PACKAGE_NOT_FOUND.format(courier_name=package.courier_name)),
             style="bold red",
         )
         return
 
-    table = Table(title=f"Tracking Info - {package.courier_name}")
+    table = Table(title=f"Tracking Info - {escape(package.courier_name)}")
     table.add_column("Date", style="cyan", no_wrap=True)
     table.add_column("Location", style="magenta")
     table.add_column("Description", style="green")
@@ -35,8 +36,8 @@ def display_package(package: Package) -> None:
     for loc in package.locations:
         table.add_row(
             loc.datetime.strftime("%Y-%m-%d %H:%M"),
-            loc.location,
-            loc.description,
+            escape(str(loc.location)),
+            escape(str(loc.description)),
         )
 
     console.print(table)

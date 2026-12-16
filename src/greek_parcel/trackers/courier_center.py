@@ -1,64 +1,58 @@
-import logging
-from datetime import datetime
+from typing import Optional
 
 import requests
-from bs4 import BeautifulSoup
 
-from greek_parcel.core.constants import DEFAULT_TIMEOUT, DELIVERY_INDICATORS
-from greek_parcel.core.models import Location, Package
+from greek_parcel.core.constants import DELIVERY_INDICATORS
+from greek_parcel.core.models import Package, parse_datetime
 from greek_parcel.trackers.base import CourierTracker
-
-logger = logging.getLogger(__name__)
 
 
 class CourierCenterTracker(CourierTracker):
+    name = "couriercenter"
+    display_name = "CourierCenter"
+    patterns = (r"^\d{12}$", r"^\d{10,12}$")
+    not_found_statuses = (404,)
 
-    def track(self, tracking_number: str) -> Package:
-        """Track a CourierCenter package."""
-        package = Package(courier_name="CourierCenter")
-        url = f"https://courier.gr/track/result?tracknr={tracking_number}"
+    def fetch(self, tracking_number: str) -> Optional[requests.Response]:
+        return self._get(
+            self._url(
+                "https://courier.gr/track/result?tracknr={tracking}", tracking_number
+            )
+        )
 
-        try:
-            response = requests.get(url, timeout=DEFAULT_TIMEOUT)
-            soup = BeautifulSoup(response.text, "html.parser")
+    def parse(
+        self, tracking_number: str, response: requests.Response
+    ) -> Package:
+        soup = self._html(response)
+        if soup.find("h4", {"class": "error"}):
+            return self.not_found_package()
 
-            if soup.find("h4", {"class": "error"}):
-                return package
+        rows = soup.find_all("div", {"class": "tr"})
+        status_div = soup.find("div", {"class": "status"})
+        self._require(len(rows) > 1 or status_div is not None)
 
-            package.found = True
+        package = self._found_package()
+        for row in rows[1:]:
+            date_div = row.find("div", {"id": "date"})
+            time_div = row.find("div", {"id": "time"})
+            if not (date_div and time_div):
+                continue
+            area_div = row.find("div", {"id": "area"})
+            action_div = row.find("div", {"id": "action"}) or row.find(
+                "div", {"id": "actions"}
+            )
+            dt = parse_datetime(
+                f"{date_div.text.strip()} {time_div.text.strip()}",
+                ("%d/%m/%Y %H:%M",),
+            )
+            self._append(
+                package,
+                dt,
+                area_div.text.strip() if area_div else "",
+                action_div.text.strip() if action_div else "",
+            )
 
-            rows = soup.find_all("div", {"class": "tr"})
-
-            for row in rows[1:]:
-                date_div = row.find("div", {"id": "date"})
-                time_div = row.find("div", {"id": "time"})
-                area_div = row.find("div", {"id": "area"})
-                action_div = row.find("div", {"id": "action"}) or row.find(
-                    "div", {"id": "actions"}
-                )
-
-                if date_div and time_div:
-                    dt_str = f"{date_div.text.strip()} {time_div.text.strip()}"
-                    try:
-                        dt = datetime.strptime(dt_str, "%d/%m/%Y %H:%M")
-                    except ValueError:
-                        dt = datetime.now()
-
-                    package.locations.append(
-                        Location(
-                            datetime=dt,
-                            location=area_div.text.strip() if area_div else "",
-                            description=action_div.text.strip() if action_div else "",
-                        )
-                    )
-
-            status_div = soup.find("div", {"class": "status"})
-            delivery_indicator = DELIVERY_INDICATORS.get("couriercenter", "")
-            if status_div and delivery_indicator in status_div.text:
-                package.delivered = True
-
-            return package
-
-        except Exception as e:
-            logger.error(f"Error tracking CourierCenter package: {e}")
-            return package
+        indicator = DELIVERY_INDICATORS.get(self.name, "")
+        if status_div and indicator and indicator in status_div.text:
+            package.delivered = True
+        return package

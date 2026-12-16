@@ -1,71 +1,52 @@
-import logging
-from datetime import datetime
+from typing import Optional
 
 import requests
-from bs4 import BeautifulSoup
 
-from greek_parcel.core.constants import DEFAULT_TIMEOUT, DELIVERY_INDICATORS
-from greek_parcel.core.models import Location, Package
+from greek_parcel.core.constants import DELIVERY_INDICATORS
+from greek_parcel.core.models import (
+    UNKNOWN_DATETIME,
+    Package,
+    parse_datetime,
+)
 from greek_parcel.trackers.base import CourierTracker
-
-logger = logging.getLogger(__name__)
 
 
 class EasyMailTracker(CourierTracker):
+    name = "easymail"
+    display_name = "EasyMail"
+    patterns = (r"^EM\d{9}[A-Z]{2}$", r"^\d{11}$", r"^\d{10,12}$")
+    not_found_statuses = (404,)
 
-    def track(self, tracking_number: str) -> Package:
-        """Track an EasyMail package."""
-        package = Package(courier_name="EasyMail")
-        url = f"https://trackntrace.easymail.gr/{tracking_number}"
+    def fetch(self, tracking_number: str) -> Optional[requests.Response]:
+        return self._get(
+            self._url(
+                "https://trackntrace.easymail.gr/{tracking}", tracking_number
+            )
+        )
 
-        try:
-            response = requests.get(url, timeout=DEFAULT_TIMEOUT)
-            soup = BeautifulSoup(response.text, "html.parser")
+    def parse(
+        self, tracking_number: str, response: requests.Response
+    ) -> Package:
+        soup = self._html(response)
+        if soup.find("div", {"class": "cus-alert"}):
+            return self.not_found_package()
 
-            if soup.find("div", {"class": "cus-alert"}):
-                return package
+        tbodies = soup.find_all("tbody")
+        self._require(len(tbodies) >= 2)
 
-            tbodies = soup.find_all("tbody")
-            if len(tbodies) < 2:
-                return package
+        package = self._found_package()
+        for row in tbodies[1].find_all("tr"):
+            cols = row.find_all("td")
+            if len(cols) < 3:
+                continue
+            raw_date = cols[0].text.strip()
+            dt = parse_datetime(raw_date, ("%d/%m/%Y %H:%M:%S",))
+            if dt is UNKNOWN_DATETIME:
+                # Retry ignoring any fractional-seconds suffix.
+                dt = parse_datetime(raw_date[:19], ("%d/%m/%Y %H:%M:%S",))
+            self._append(package, dt, cols[2].text.strip(), cols[1].text.strip())
 
-            body = tbodies[1]
-            package.found = True
-
-            current_locations = []
-            for row in body.find_all("tr"):
-                cols = row.find_all("td")
-                if len(cols) < 3:
-                    continue
-
-                date_str = cols[0].text.strip()
-
-                try:
-                    dt = datetime.strptime(date_str, "%d/%m/%Y %H:%M:%S")
-                except ValueError:
-                    try:
-                        dt = datetime.strptime(date_str[:19], "%d/%m/%Y %H:%M:%S")
-                    except ValueError:
-                        dt = datetime.now()
-
-                desc = cols[1].text.strip()
-                loc = cols[2].text.strip()
-
-                current_locations.append(
-                    Location(datetime=dt, location=loc, description=desc)
-                )
-
-            package.locations = current_locations[::-1]
-
-            delivery_indicator = DELIVERY_INDICATORS.get("easymail", "")
-            if (
-                package.locations
-                and package.locations[-1].description == delivery_indicator
-            ):
-                package.delivered = True
-
-            return package
-
-        except Exception as e:
-            logger.error(f"Error tracking EasyMail package: {e}")
-            return package
+        self._mark_delivered_if_latest(
+            package, DELIVERY_INDICATORS.get(self.name, "")
+        )
+        return package

@@ -1,51 +1,40 @@
-import logging
-from datetime import datetime
+from typing import Optional
 
 import requests
 
-from greek_parcel.core.constants import DEFAULT_TIMEOUT
-from greek_parcel.core.models import Location, Package
+from greek_parcel.core.models import Package, parse_iso_datetime
 from greek_parcel.trackers.base import CourierTracker
-
-logger = logging.getLogger(__name__)
 
 
 class SkroutzTracker(CourierTracker):
+    name = "skroutz"
+    display_name = "Skroutz"
+    patterns = (r"^[A-Z0-9]{13}$",)
+    generic = True
 
-    def track(self, tracking_number: str) -> Package:
-        """Track a Skroutz package."""
-        package = Package(courier_name="Skroutz")
-        url = f"https://api.sendx.gr/user/hp/{tracking_number}"
+    def fetch(self, tracking_number: str) -> Optional[requests.Response]:
+        return self._get(
+            self._url("https://api.sendx.gr/user/hp/{tracking}", tracking_number)
+        )
 
-        try:
-            response = requests.get(url, timeout=DEFAULT_TIMEOUT)
-            if response.status_code >= 400:
-                return package
+    def parse(
+        self, tracking_number: str, response: requests.Response
+    ) -> Package:
+        data = self._json(response)
+        self._require(isinstance(data, dict) and "trackingDetails" in data)
+        details = data.get("trackingDetails") or []
+        self._require(isinstance(details, list))
 
-            data = response.json()
-            package.found = True
-
-            details = data.get("trackingDetails", [])
-            for item in details:
-                date_str = item.get("updatedAt", "")
-                try:
-                    dt = datetime.fromisoformat(date_str.replace("Z", "+00:00"))
-                except ValueError:
-                    dt = datetime.now()
-
-                package.locations.append(
-                    Location(
-                        datetime=dt,
-                        location=item.get("checkpoint", ""),
-                        description=item.get("description", ""),
-                    )
-                )
-
-            if data.get("deliveredAt"):
-                package.delivered = True
-
-            return package
-
-        except Exception as e:
-            logger.error(f"Error tracking Skroutz package: {e}")
-            return package
+        package = self._found_package()
+        for item in details:
+            if not isinstance(item, dict):
+                continue
+            self._append(
+                package,
+                parse_iso_datetime(item.get("updatedAt")),
+                item.get("checkpoint"),
+                item.get("description"),
+            )
+        if data.get("deliveredAt"):
+            package.delivered = True
+        return package

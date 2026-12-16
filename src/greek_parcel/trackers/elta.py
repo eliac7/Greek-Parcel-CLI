@@ -1,96 +1,86 @@
-import logging
 import re
 from datetime import datetime
+from typing import Optional
 
 import requests
 
-from greek_parcel.core.constants import DEFAULT_TIMEOUT, DELIVERY_INDICATORS
-from greek_parcel.core.models import Location, Package
+from greek_parcel.core.constants import DELIVERY_INDICATORS
+from greek_parcel.core.models import (
+    UNKNOWN_DATETIME,
+    Package,
+    parse_datetime,
+)
 from greek_parcel.trackers.base import CourierTracker
-from greek_parcel.utils.user_agents import get_random_user_agent
-
-logger = logging.getLogger(__name__)
 
 _TIME_HH_MM = re.compile(r"^\s*(\d{1,2})\s*:\s*(\d{1,2})\s*$")
 _TIME_HH_COLON = re.compile(r"^\s*(\d{1,2})\s*:\s*$")
 
 
-def _safe_elta_datetime(date_part: str, time_part: str) -> datetime:
-    try:
-        d = datetime.strptime((date_part or "").strip(), "%d-%m-%Y").date()
-    except ValueError:
-        return datetime(1970, 1, 1, 0, 0)
-
-    t = (time_part or "").strip()
+def _parse_elta_datetime(date_part: str, time_part: str) -> datetime:
+    day = parse_datetime(date_part, ("%d-%m-%Y",))
+    if day is UNKNOWN_DATETIME:
+        return UNKNOWN_DATETIME
+    t = str(time_part or "").strip()
     m = _TIME_HH_MM.match(t)
     if m:
         hh, mm = int(m.group(1)), int(m.group(2))
         if 0 <= hh <= 23 and 0 <= mm <= 59:
-            return datetime(d.year, d.month, d.day, hh, mm)
-
+            return day.replace(hour=hh, minute=mm)
     m = _TIME_HH_COLON.match(t)
-    if m:
-        hh = int(m.group(1))
-        if 0 <= hh <= 23:
-            return datetime(d.year, d.month, d.day, hh, 0)
-
-    return datetime(d.year, d.month, d.day, 0, 0)
+    if m and 0 <= int(m.group(1)) <= 23:
+        return day.replace(hour=int(m.group(1)))
+    return day
 
 
 class EltaTracker(CourierTracker):
-    def track(self, tracking_number: str) -> Package:
-        package = Package(courier_name="ELTA")
-        url = "https://www.elta-courier.gr/track.php"
+    name = "elta"
+    display_name = "ELTA"
+    patterns = (r"^[A-Z]{2}\d{9}[A-Z]{2}$", r"^\d{12}$")
+    not_found_statuses = (404,)
 
-        try:
-            response = requests.post(
-                url,
-                data={"number": tracking_number},
-                headers={
-                    "Accept": "application/json",
-                    "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
-                    "User-Agent": get_random_user_agent(),
-                },
-                timeout=DEFAULT_TIMEOUT,
+    def fetch(self, tracking_number: str) -> Optional[requests.Response]:
+        return self._post(
+            "https://www.elta-courier.gr/track.php",
+            headers={
+                "Accept": "application/json",
+                "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+            },
+            data={"number": tracking_number},
+        )
+
+    def parse(
+        self, tracking_number: str, response: requests.Response
+    ) -> Package:
+        response.encoding = "utf-8-sig"
+        data = self._json(response)
+        self._require(isinstance(data, dict))
+        result = data.get("result") or {}
+        self._require(isinstance(result, dict))
+        if tracking_number not in result:
+            return self.not_found_package()
+
+        package_data = result[tracking_number]
+        self._require(isinstance(package_data, dict))
+        if package_data.get("status") == 0:
+            return self.not_found_package()
+
+        package = self._found_package()
+        history = package_data.get("result") or []
+        self._require(isinstance(history, list))
+        for item in history:
+            if not isinstance(item, dict):
+                continue
+            self._append(
+                package,
+                _parse_elta_datetime(
+                    str(item.get("date", "") or ""),
+                    str(item.get("time", "") or ""),
+                ),
+                item.get("place"),
+                item.get("status"),
             )
-            response.raise_for_status()
-            response.encoding = "utf-8-sig"
-            data = response.json()
 
-            result = data.get("result") or {}
-            if tracking_number not in result:
-                return package
-
-            package_data = result[tracking_number]
-            if package_data.get("status") == 0:
-                return package
-
-            package.found = True
-            history = package_data.get("result") or []
-            locations: list[Location] = []
-
-            for item in history:
-                dt = _safe_elta_datetime(item.get("date", ""), item.get("time", ""))
-                locations.append(
-                    Location(
-                        datetime=dt,
-                        location=item.get("place", "") or "",
-                        description=item.get("status", "") or "",
-                    )
-                )
-
-            locations.sort(key=lambda x: x.datetime)
-            package.locations.extend(locations)
-
-            delivery_indicator = DELIVERY_INDICATORS.get("elta", "")
-            if (
-                package.locations
-                and package.locations[-1].description == delivery_indicator
-            ):
-                package.delivered = True
-
-            return package
-
-        except Exception as e:
-            logger.error(f"Error tracking ELTA package: {e}")
-            return package
+        self._mark_delivered_if_latest(
+            package, DELIVERY_INDICATORS.get(self.name, "")
+        )
+        return package
